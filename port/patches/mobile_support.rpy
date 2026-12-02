@@ -506,8 +506,221 @@ init 1 python:
 
         return text
 
+    def _ms_escape_tags(text):
+        """Source files are full of { and [ (screens.rpy, gui.rpy): shown
+        as-is they are parsed as text tags and raise a text error."""
+        return text.replace("{", "{{")
+
+    def _ms_save_file(fn, text):
+        try:
+            with open(fn, "wb") as f:
+                f.write(text.encode("utf-8"))
+            renpy.notify(__("Saved %s") % _ms_os.path.basename(fn))
+            return True
+        except Exception as e:
+            renpy.notify(__("Could not save: %s") % e)
+            return False
+
+    def _ms_can_edit(fn):
+        """Built-in editing: real files whose full text was loaded."""
+        return bool(fn) and _ms_os.path.isfile(fn) and _ms_os.access(fn, _ms_os.W_OK) and (not fn.endswith(("rpyc", "rpymc")))
+
     def _ms_show_text(title, text, filename=None, line=None):
-        renpy.call_screen("ms_text_viewer", title=title, text=text, filename=filename, line=line)
+        if renpy.android and _ms_can_edit(filename) and _ms_edit_file(filename, line):
+            return
+
+        while True:
+            rv = renpy.call_screen("ms_text_viewer", title=title, text=text, filename=filename, line=line)
+
+            if rv != "edit":
+                return
+
+            text = _ms_read_text(filename)
+
+    # ------------------------------------------------------------------
+    # Code editor: line numbers, syntax colours, tap a line to edit it.
+    # ------------------------------------------------------------------
+
+    import re as _ms_re
+
+    _MS_KEYWORDS = set("""
+        label define default init python screen transform image show hide scene with menu jump call return
+        if elif else while for in pass play stop queue pause style at as behind onlayer zorder offset
+        translate class def import from not and or is window nvl voice early hide expression repeat
+        on contains block parallel choice time function animation key use add text textbutton vbox hbox
+        frame viewport input action fixed grid side bar vbar imagebutton button
+        """.split())
+
+    _MS_CONSTANTS = set([ "True", "False", "None" ])
+
+    _MS_TOKEN = _ms_re.compile(
+        r"""(?P<comment>\#.*)
+          |(?P<string>"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?)
+          |(?P<number>\b\d+(?:\.\d+)?\b)
+          |(?P<word>[A-Za-z_][A-Za-z_0-9]*)
+          |(?P<other>.)""", _ms_re.X)
+
+    _MS_COLORS = {
+        "comment" : "#7f8a99",
+        "string" : "#a6e3a1",
+        "number" : "#fab387",
+        "keyword" : "#cba6f7",
+        "constant" : "#fab387",
+        "name" : "#89b4fa",
+        "plain" : "#e8e8e8",
+        }
+
+    def _ms_esc(t):
+        return t.replace("{", "{{").replace("[", "[[")
+
+    def _ms_highlight(line):
+        """Returns the line as Ren'Py text with colour tags."""
+
+        line = line.replace("\t", "    ")
+
+        if not line.strip():
+            return " "
+
+        out = [ ]
+        prev_kw = None
+
+        for m in _MS_TOKEN.finditer(line):
+            kind = m.lastgroup
+            t = m.group(0)
+
+            if kind == "word":
+                if t in _MS_KEYWORDS:
+                    kind = "keyword"
+                elif t in _MS_CONSTANTS:
+                    kind = "constant"
+                elif prev_kw in ("label", "jump", "call", "screen", "transform", "image", "define", "default", "style"):
+                    kind = "name"
+                else:
+                    kind = "plain"
+
+                prev_kw = t if kind == "keyword" else None
+            elif kind == "other":
+                kind = "plain"
+                if not t.isspace():
+                    prev_kw = None
+
+            if kind == "plain" or t.isspace():
+                out.append(_ms_esc(t))
+            else:
+                out.append("{color=%s}%s{/color}" % (_MS_COLORS[kind], _ms_esc(t)))
+
+        return "".join(out)
+
+    _MS_PAGE = 120
+
+    class _MSEditor(object):
+        """State of one editing session (a plain object: screens hold it
+        as a screen variable and mutate it)."""
+
+        def __init__(self, fn, text, line=None):
+            self.fn = fn
+            self.lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            self.dirty = False
+            self.sel = None
+            self.cur = ""
+            self.page = 0
+            self.confirm = False
+            self.marked = (line - 1) if line else None
+
+            if line:
+                self.page = max(0, (line - 1) // _MS_PAGE)
+
+        @property
+        def pages(self):
+            return max(1, (len(self.lines) + _MS_PAGE - 1) // _MS_PAGE)
+
+        def select(self, i):
+            self.sel = i
+            self.cur = self.lines[i]
+            renpy.restart_interaction()
+
+        def changed(self, value):
+            if self.sel is not None and self.sel < len(self.lines):
+                self.lines[self.sel] = value
+                self.cur = value
+                self.dirty = True
+                renpy.restart_interaction()
+
+        def insert_below(self):
+            if self.sel is None:
+                i = len(self.lines)
+            else:
+                i = self.sel + 1
+
+            indent = ""
+            if self.sel is not None:
+                base = self.lines[self.sel]
+                indent = base[:len(base) - len(base.lstrip())]
+                if base.rstrip().endswith(":"):
+                    indent += "    "
+
+            self.lines.insert(i, indent)
+            self.dirty = True
+            self.page = i // _MS_PAGE
+            self.select(i)
+
+        def delete(self):
+            if self.sel is None or len(self.lines) <= 1:
+                return
+
+            del self.lines[self.sel]
+            self.dirty = True
+            self.sel = min(self.sel, len(self.lines) - 1)
+            self.select(self.sel)
+
+        def indent(self, delta):
+            if self.sel is None:
+                return
+
+            l = self.lines[self.sel]
+
+            if delta > 0:
+                l = "    " + l
+            elif l.startswith("    "):
+                l = l[4:]
+            elif l.startswith(" ") or l.startswith("\t"):
+                l = l[1:]
+
+            self.changed(l)
+            self.cur = l
+
+        def goto(self, page):
+            self.page = max(0, min(self.pages - 1, page))
+            self.sel = None
+            renpy.restart_interaction()
+
+        def save(self):
+            ok = _ms_save_file(self.fn, "\n".join(self.lines))
+            if ok:
+                self.dirty = False
+                self.confirm = False
+            renpy.restart_interaction()
+            return ok
+
+        def request_close(self):
+            if self.dirty:
+                self.confirm = True
+                renpy.restart_interaction()
+                return None
+
+            return True
+
+    def _ms_edit_file(fn, line=None):
+        try:
+            with open(fn, "rb") as f:
+                data = f.read()
+            text = data.decode("utf-8").replace("﻿", "")
+        except Exception as e:
+            renpy.notify(__("Cannot edit %s: %s") % (_ms_os.path.basename(fn), e))
+            return False
+
+        renpy.call_screen("ms_code_editor", ed=_MSEditor(fn, text, line))
+        return True
 
     def _ms_view_file(fn, line=None):
         renpy.invoke_in_new_context(_ms_show_text, _ms_os.path.basename(fn), _ms_read_text(fn), fn, line)
@@ -587,6 +800,41 @@ init 1 python:
         # No desktop editors to choose or download on Android: never show
         # the "Select Editor" screen before opening a file.
         editor.set_editor = False
+
+    # ------------------------------------------------------------------
+    # On-screen keyboard. Ren'Py re-opens the keyboard on every interaction
+    # while an input is focused, so Back can never hide it and the buttons
+    # under it (Generate Translations > Return) stay unreachable. Back now
+    # drops keyboard focus; tapping again brings it back.
+    # ------------------------------------------------------------------
+
+    def _ms_keyboard_shown():
+        if not renpy.android:
+            return False
+
+        try:
+            import pygame_sdl2 as _pg
+            return bool(_pg.key.text_input_active() or _pg.key.is_screen_keyboard_shown())
+        except Exception:
+            return False
+
+    def _ms_hide_keyboard():
+        if not _ms_keyboard_shown():
+            return
+
+        try:
+            import pygame_sdl2 as _pg
+            renpy.display.interface.keyboard_focused = False
+            _pg.key.stop_text_input()
+            renpy.restart_interaction()
+        except Exception:
+            pass
+
+    def _ms_keyboard_tap():
+        try:
+            renpy.display.interface.keyboard_focused = True
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Storage access.
@@ -722,7 +970,7 @@ screen ms_text_viewer(title, text, filename=None, line=None):
                 mousewheel True
                 draggable True
 
-                text text substitute False size 18 color "#e8e8e8" font "DejaVuSans.ttf"
+                text _ms_escape_tags(text) substitute False size 18 color "#e8e8e8" font "DejaVuSans.ttf"
 
             hbox:
                 xalign 1.0
@@ -736,9 +984,119 @@ screen ms_text_viewer(title, text, filename=None, line=None):
     key "game_menu" action Return(True)
 
 
+screen ms_code_editor(ed):
+
+    modal True
+    zorder 210
+
+    add "#11111b"
+
+    frame:
+        background "#1e1e2e"
+        xfill True
+        yfill True
+        xmargin 8
+        ymargin 8
+        xpadding 10
+        ypadding 8
+
+        side "t c":
+            spacing 8
+
+            vbox:
+                spacing 6
+
+                hbox:
+                    spacing 22
+                    text "[ed.fn!q]" size 16 color "#a0a8b8" yalign 0.5 xmaximum 520
+                    if ed.dirty:
+                        text "*" size 24 color "#f9e2af" yalign 0.5
+
+                    textbutton _("Save") action Function(ed.save) text_size 24 text_color ("#a6e3a1" if ed.dirty else "#6c7086") text_hover_color "#ffffff"
+                    textbutton _("Close") action Function(ed.request_close) text_size 24 text_color "#f9e2af" text_hover_color "#ffffff"
+
+                if ed.confirm:
+                    hbox:
+                        spacing 22
+                        text _("Unsaved changes.") size 20 color "#f38ba8" yalign 0.5
+                        textbutton _("Save & close") action [ Function(ed.save), Return(True) ] text_size 22 text_color "#a6e3a1"
+                        textbutton _("Discard") action Return(True) text_size 22 text_color "#f38ba8"
+                        textbutton _("Cancel") action SetField(ed, "confirm", False) text_size 22 text_color "#cdd6f4"
+
+                hbox:
+                    spacing 18
+                    textbutton "<" action Function(ed.goto, ed.page - 1) text_size 24 text_color "#cdd6f4"
+                    text _("Lines [ed.page * _MS_PAGE + 1] - [min(len(ed.lines), (ed.page + 1) * _MS_PAGE)] of [len(ed.lines)]") size 18 color "#a0a8b8" yalign 0.5
+                    textbutton ">" action Function(ed.goto, ed.page + 1) text_size 24 text_color "#cdd6f4"
+
+                if ed.sel is not None:
+                    frame:
+                        background "#313244"
+                        xfill True
+                        padding (10, 8)
+
+                        vbox:
+                            spacing 6
+
+                            text _("Line [ed.sel + 1]") size 16 color "#a0a8b8"
+
+                            input:
+                                value FieldInputValue(ed, "cur")
+                                changed ed.changed
+                                size 20
+                                color "#ffffff"
+                                font "DejaVuSans.ttf"
+                                copypaste True
+                                xfill True
+
+                            hbox:
+                                spacing 20
+                                textbutton _("Indent") action Function(ed.indent, 1) text_size 20 text_color "#89b4fa"
+                                textbutton _("Outdent") action Function(ed.indent, -1) text_size 20 text_color "#89b4fa"
+                                textbutton _("New line") action Function(ed.insert_below) text_size 20 text_color "#a6e3a1"
+                                textbutton _("Delete line") action Function(ed.delete) text_size 20 text_color "#f38ba8"
+                                textbutton _("Done") action SetField(ed, "sel", None) text_size 20 text_color "#f9e2af"
+                else:
+                    hbox:
+                        spacing 20
+                        text _("Tap a line to edit it.") size 16 color "#6c7086" yalign 0.5
+                        textbutton _("New line at end") action Function(ed.insert_below) text_size 20 text_color "#a6e3a1"
+
+            viewport:
+                scrollbars "both"
+                draggable True
+                mousewheel True
+
+                vbox:
+                    for i in range(ed.page * _MS_PAGE, min(len(ed.lines), (ed.page + 1) * _MS_PAGE)):
+                        $ _l = ed.lines[i]
+                        frame:
+                            padding (0, 0)
+                            background ("#45475a" if i == ed.sel else ("#5b2c3a" if i == ed.marked else None))
+
+                            hbox:
+                                spacing 10
+                                text "[i + 1]" size 16 color "#6c7086" min_width 56 text_align 1.0 yalign 0.5
+                                textbutton _ms_highlight(_l):
+                                    action Function(ed.select, i)
+                                    text_size 18
+                                    text_font "DejaVuSans.ttf"
+                                    text_layout "nobreak"
+                                    text_color "#e8e8e8"
+                                    text_hover_color "#ffffff"
+                                    padding (2, 3)
+
+    key "game_menu" action Function(ed.request_close)
+
+
 screen ms_storage_nag():
 
     zorder 150
+
+    if renpy.android:
+        key "K_AC_BACK" action Function(_ms_hide_keyboard)
+        key "K_ESCAPE" action Function(_ms_hide_keyboard)
+        key "mousedown_1" action Function(_ms_keyboard_tap)
 
     if renpy.android and not _ms_all_files_access():
 

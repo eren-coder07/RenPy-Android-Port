@@ -35,7 +35,7 @@ visual novels without a PC.**
 | ▶️ **Launch Project** | Runs your game inside the app. Tap **‹ Launcher** in the corner to come back. |
 | 🔍 **Navigate Script** | Jump to any label, define, screen or transform in your project. |
 | ✅ **Check Script (Lint)** | Full lint report, shown in the app. |
-| 📝 **File viewer + your editor** | Read any script in the app, then **Open in editor app** (Acode, QuickEdit, Markor, …) to edit it. |
+| 📝 **Built-in editor + your editor** | Read and edit any script in the app (**Edit**, **Save**), or **Open in editor app** (Acode, QuickEdit, Markor, …) to edit it. |
 | 🎨 **Change/Update GUI**, 🌍 **Generate Translations**, 💬 **Extract Dialogue**, ♻️ **Force Recompile**, 🧹 **Delete Persistent** | All of them run on the phone. |
 | 🛡️ **Errors don't close the app** | A broken script shows Ren'Py's error screen. Fix it in your editor and tap **Reload**, or **Quit** back to the launcher, which shows the full traceback. |
 | 📚 **Tutorial & The Question** | Both bundled, so you can learn Ren'Py right on the device. |
@@ -109,6 +109,7 @@ settings stay.
 1. Select **Example Game** in the projects list. The app creates it on first start.
 2. Tap **Launch Project** and play it. Tap **‹ Launcher** (top left) → **Yes** to come back.
 3. Under **Edit File**, tap **script.rpy**. It opens in the viewer.
+   Tap **Edit** to change it right in the app (then **Save**).
 4. Tap **Open in editor app**, pick your editor, change a line of dialogue and save.
 5. Back in Ren'Py Engine, tap **Launch Project** again to see your change.
 
