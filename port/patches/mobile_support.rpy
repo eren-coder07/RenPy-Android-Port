@@ -506,8 +506,46 @@ init 1 python:
 
         return text
 
+    def _ms_escape_tags(text):
+        """Source files are full of { and [ (screens.rpy, gui.rpy): shown
+        as-is they are parsed as text tags and raise a text error."""
+        return text.replace("{", "{{")
+
+    def _ms_save_file(fn, text):
+        try:
+            with open(fn, "wb") as f:
+                f.write(text.encode("utf-8"))
+            renpy.notify(__("Saved %s") % _ms_os.path.basename(fn))
+            return True
+        except Exception as e:
+            renpy.notify(__("Could not save: %s") % e)
+            return False
+
+    def _ms_can_edit(fn):
+        """Built-in editing: real files whose full text was loaded."""
+        return bool(fn) and _ms_os.path.isfile(fn) and _ms_os.access(fn, _ms_os.W_OK) and (not fn.endswith(("rpyc", "rpymc")))
+
     def _ms_show_text(title, text, filename=None, line=None):
-        renpy.call_screen("ms_text_viewer", title=title, text=text, filename=filename, line=line)
+        while True:
+            rv = renpy.call_screen("ms_text_viewer", title=title, text=text, filename=filename, line=line)
+
+            if rv != "edit":
+                return
+
+            _ms_edit_file(filename)
+            text = _ms_read_text(filename)
+
+    def _ms_edit_file(fn):
+        """Opens the built-in editor. Returns when the editor is closed."""
+        try:
+            with open(fn, "rb") as f:
+                data = f.read()
+            text = data.decode("utf-8").replace("\ufeff", "")
+        except Exception as e:
+            renpy.notify(__("Cannot edit %s: %s") % (_ms_os.path.basename(fn), e))
+            return
+
+        renpy.call_screen("ms_text_editor", filename=fn, original=text)
 
     def _ms_view_file(fn, line=None):
         renpy.invoke_in_new_context(_ms_show_text, _ms_os.path.basename(fn), _ms_read_text(fn), fn, line)
@@ -587,6 +625,41 @@ init 1 python:
         # No desktop editors to choose or download on Android: never show
         # the "Select Editor" screen before opening a file.
         editor.set_editor = False
+
+    # ------------------------------------------------------------------
+    # On-screen keyboard. Ren'Py re-opens the keyboard on every interaction
+    # while an input is focused, so Back can never hide it and the buttons
+    # under it (Generate Translations > Return) stay unreachable. Back now
+    # drops keyboard focus; tapping again brings it back.
+    # ------------------------------------------------------------------
+
+    def _ms_keyboard_shown():
+        if not renpy.android:
+            return False
+
+        try:
+            import pygame_sdl2 as _pg
+            return bool(_pg.key.text_input_active() or _pg.key.is_screen_keyboard_shown())
+        except Exception:
+            return False
+
+    def _ms_hide_keyboard():
+        if not _ms_keyboard_shown():
+            return
+
+        try:
+            import pygame_sdl2 as _pg
+            renpy.display.interface.keyboard_focused = False
+            _pg.key.stop_text_input()
+            renpy.restart_interaction()
+        except Exception:
+            pass
+
+    def _ms_keyboard_tap():
+        try:
+            renpy.display.interface.keyboard_focused = True
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Storage access.
@@ -722,11 +795,14 @@ screen ms_text_viewer(title, text, filename=None, line=None):
                 mousewheel True
                 draggable True
 
-                text text substitute False size 18 color "#e8e8e8" font "DejaVuSans.ttf"
+                text _ms_escape_tags(text) substitute False size 18 color "#e8e8e8" font "DejaVuSans.ttf"
 
             hbox:
                 xalign 1.0
                 spacing 40
+
+                if _ms_can_edit(filename) and renpy.android:
+                    textbutton _("Edit") action Return("edit") text_size 24 text_color "#9cff9c" text_hover_color "#ffffff"
 
                 if _ms_can_open_in_app(filename):
                     textbutton _("Open in editor app") action Function(_ms_open_in_app, filename) text_size 24 text_color "#8cc8ff" text_hover_color "#ffffff"
@@ -736,9 +812,63 @@ screen ms_text_viewer(title, text, filename=None, line=None):
     key "game_menu" action Return(True)
 
 
+screen ms_text_editor(filename, original):
+
+    modal True
+    zorder 210
+
+    default buf = original
+    default dirty = False
+
+    add "#000000f0"
+
+    frame:
+        background "#1d1f24"
+        xfill True
+        yfill True
+        xmargin 16
+        ymargin 16
+        xpadding 16
+        ypadding 12
+
+        side "t c":
+            spacing 10
+
+            vbox:
+                spacing 6
+
+                hbox:
+                    spacing 30
+                    text "[filename!q]" size 18 color "#a0a8b8" yalign 0.5 xmaximum 600
+
+                    textbutton _("Save") action Function(_ms_save_file, filename, buf) text_size 24 text_color "#9cff9c" text_hover_color "#ffffff"
+                    textbutton _("Close") action Return(True) text_size 24 text_color "#ffd28c" text_hover_color "#ffffff"
+
+            viewport:
+                scrollbars "vertical"
+                draggable True
+                mousewheel True
+
+                input:
+                    value ScreenVariableInputValue("buf")
+                    multiline True
+                    copypaste True
+                    size 18
+                    color "#e8e8e8"
+                    font "DejaVuSans.ttf"
+                    xfill True
+
+    key "game_menu" action Return(True)
+
+
 screen ms_storage_nag():
 
     zorder 150
+
+    if renpy.android:
+        key "K_AC_BACK" action Function(_ms_hide_keyboard)
+        key "K_ESCAPE" action Function(_ms_hide_keyboard)
+        key "mousedown_1" action Function(_ms_keyboard_tap)
 
     if renpy.android and not _ms_all_files_access():
 
